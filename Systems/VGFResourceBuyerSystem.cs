@@ -224,14 +224,12 @@ namespace VirtualGoodsFix.Systems
                         m_Services[item.m_Seller] = serviceSeller;
                     }
 
-
                     if (!sellerIsStorage && m_Resources.TryGetBuffer(item.m_Seller, out var sellerWriteResources))
                     {
                         int resources2 = EconomyUtils.GetResources(item.m_Resource, sellerWriteResources);
                         EconomyUtils.AddResources(item.m_Resource, -math.min(resources2, item.m_Amount), sellerWriteResources);
                     }
                     EconomyUtils.AddResources(Resource.Money, -Mathf.RoundToInt(num), buyerResources);
-
 
                     if (m_Households.TryGetComponent(item.m_Buyer, out Household householdValue))
                     {
@@ -363,6 +361,9 @@ namespace VirtualGoodsFix.Systems
             public ComponentLookup<Target> m_Targets;
 
             [ReadOnly]
+            public ComponentLookup<OnlineShopping> m_OnlineShoppings;
+
+            [ReadOnly]
             public ComponentLookup<CurrentBuilding> m_CurrentBuildings;
 
             [ReadOnly]
@@ -433,6 +434,9 @@ namespace VirtualGoodsFix.Systems
 
             [ReadOnly]
             public ComponentLookup<CurrentDistrict> m_CurrentDistrictData;
+
+            [ReadOnly]
+            public ComponentLookup<CurrentOverlayDistrict> m_CurrentOverlayDistrictData;
 
             [ReadOnly]
             public BufferLookup<DistrictModifier> m_DistrictModifiers;
@@ -574,10 +578,6 @@ namespace VirtualGoodsFix.Systems
 
                 bool flag = citizens.Length > 0;
 
-                int population = m_Populations[m_City].m_Population;
-                float trafficFactor = math.max(1f, math.sqrt(m_EconomyParameterData.m_TrafficReduction * (float)population * 0.1f));
-                int trafficThreshold = 100 - Mathf.RoundToInt(100f / trafficFactor);
-
                 for (int i = 0; i < resourceBuyingRequests.Length; i++)
                 {
                     ResourceBuyer resourceBuyer = resourceBuyingRequests[i];
@@ -617,7 +617,7 @@ namespace VirtualGoodsFix.Systems
                                 if (num <= 0 || (!flag3 && num < resourceBuyer.m_AmountNeeded / 2))
                                 {
                                     IncrementOutcome(flag ? BuyerOutcome.CitizenInsufficientStock : BuyerOutcome.CompanyInsufficientStock);
-                                    m_CommandBuffer.RemoveComponent(unfilteredChunkIndex, entity, in m_PathfindTypes);
+                                    RemovePathfindState(unfilteredChunkIndex, entity);
                                     continue;
                                 }
                             }
@@ -637,43 +637,37 @@ namespace VirtualGoodsFix.Systems
                             {
                                 int dailyShoppingAllowance = math.max(1500, householdData.m_Income / 2);
 
-                                // FIX A: If this is a virtual good AND the household has already shopped today, skip!
                                 if (flag2 && householdData.m_ShoppedValuePerDay > dailyShoppingAllowance)
                                 {
-                                    resourceBuyer.m_AmountNeeded = 0; // Throttled: Already bought digital goods today!
+                                    resourceBuyer.m_AmountNeeded = 0;
                                 }
                                 else
                                 {
-
                                     int currentMoney = EconomyUtils.GetResources(Resource.Money, payerResources);
 
-                                    // 1. Look up actual monthly rent for this household
                                     int rentReserve = 0;
                                     if (m_Properties.TryGetComponent(resourceBuyer.m_Payer, out var propertyRenter))
                                     {
                                         rentReserve = propertyRenter.m_Rent;
                                     }
 
-                                    // 2. Lock 2 months of rent + baseline reserve before allowing luxury shopping
                                     int safetyReserve = math.max(HouseholdBehaviorSystem.kMinimumShoppingMoney, rentReserve * 2);
                                     int availableSurplus = math.max(0, currentMoney - safetyReserve);
 
                                     float marketPrice = EconomyUtils.GetMarketPrice(resourceBuyer.m_ResourceNeeded, m_ResourcePrefabs, ref m_ResourceDatas);
                                     float markup = 1.4f;
 
-                                    // 3. Fraction of surplus allowed: only spend up to 25% of disposable surplus per trip
                                     int maxDiscretionarySpend = (int)(availableSurplus * 0.25f);
                                     int y = (((float)maxDiscretionarySpend > 0f) ? ((int)((float)maxDiscretionarySpend / (marketPrice * markup))) : 0);
 
                                     resourceBuyer.m_AmountNeeded = math.min(resourceBuyer.m_AmountNeeded, y);
 
-                                    if (flag2) // flag2 is already defined on line 605 as (Weight == 0f)
+                                    if (flag2)
                                     {
                                         int householdSize = m_HouseholdCitizens.TryGetBuffer(resourceBuyer.m_Payer, out var payerCitizens)
                                             ? payerCitizens.Length
                                             : 1;
 
-                                        // Caps order to max 3 units per family member (e.g. 3 to 9 units per order)
                                         int maxVirtualUnits = math.max(2, householdSize * 3);
                                         resourceBuyer.m_AmountNeeded = math.min(resourceBuyer.m_AmountNeeded, maxVirtualUnits);
                                     }
@@ -698,10 +692,10 @@ namespace VirtualGoodsFix.Systems
                             {
                                 IncrementOutcome(BuyerOutcome.CitizenCantAfford);
                             }
-                            m_CommandBuffer.RemoveComponent(unfilteredChunkIndex, entity, in m_PathfindTypes);
+                            bool isOnlineShopping = m_OnlineShoppings.HasComponent(entity);
+                            RemovePathfindState(unfilteredChunkIndex, entity);
                             m_CommandBuffer.RemoveComponent<ResourceBuyer>(unfilteredChunkIndex, entity);
-                            bool flag6 = citizens.Length > 0 && random.NextInt(100) < trafficThreshold;
-                            if ((!flag2 && !flag6) & flag5)
+                            if ((!flag2 && !isOnlineShopping) & flag5)
                             {
                                 m_CommandBuffer.AddBuffer<CurrentTrading>(unfilteredChunkIndex, entity).Add(new CurrentTrading
                                 {
@@ -746,7 +740,7 @@ namespace VirtualGoodsFix.Systems
                             IncrementOutcome(flag7 ? BuyerOutcome.CompanyPathfindFailed : BuyerOutcome.CompanyStaleDestination);
                         }
                         m_CommandBuffer.RemoveComponent<ResourceBuyer>(unfilteredChunkIndex, entity);
-                        m_CommandBuffer.RemoveComponent(unfilteredChunkIndex, entity, in m_PathfindTypes);
+                        RemovePathfindState(unfilteredChunkIndex, entity);
                         if (meetings.IsCreated)
                         {
                             AttendingMeeting attendingMeeting = meetings[i];
@@ -794,7 +788,16 @@ namespace VirtualGoodsFix.Systems
                             Entity household = m_HouseholdMembers[entity].m_Household;
                             Household householdData = m_Households[household];
                             DynamicBuffer<HouseholdCitizen> dynamicBuffer2 = m_HouseholdCitizens[household];
-                            FindShopForCitizen(ref random, chunk, unfilteredChunkIndex, entity, resourceBuyer.m_ResourceNeeded, resourceBuyer.m_AmountNeeded, resourceBuyer.m_Flags, citizen, householdData, dynamicBuffer2.Length, flag2);
+                            bool onlineShopping = !flag2 && IsOnlineShopping(ref random);
+                            if (onlineShopping)
+                            {
+                                m_CommandBuffer.AddComponent<OnlineShopping>(unfilteredChunkIndex, entity);
+                            }
+                            else if (m_OnlineShoppings.HasComponent(entity))
+                            {
+                                m_CommandBuffer.RemoveComponent<OnlineShopping>(unfilteredChunkIndex, entity);
+                            }
+                            FindShopForCitizen(ref random, chunk, unfilteredChunkIndex, entity, resourceBuyer.m_ResourceNeeded, resourceBuyer.m_AmountNeeded, resourceBuyer.m_Flags, citizen, householdData, dynamicBuffer2.Length, flag2, onlineShopping);
                         }
                         else
                         {
@@ -804,7 +807,23 @@ namespace VirtualGoodsFix.Systems
                 }
             }
 
-            private void FindShopForCitizen(ref Unity.Mathematics.Random random, ArchetypeChunk chunk, int index, Entity buyer, Resource resource, int amount, SetupTargetFlags flags, Citizen citizenData, Household householdData, int householdCitizenCount, bool virtualGood)
+            private bool IsOnlineShopping(ref Unity.Mathematics.Random random)
+            {
+                float num = math.sqrt(m_EconomyParameterData.m_TrafficReduction * (float)m_Populations[m_City].m_Population);
+                float num2 = m_EconomyParameterData.m_InPersonShoppingScale / math.max(1f, num * (num + m_EconomyParameterData.m_InPersonShoppingOffset));
+                return random.NextFloat() >= num2;
+            }
+
+            private void RemovePathfindState(int index, Entity entity)
+            {
+                m_CommandBuffer.RemoveComponent(index, entity, in m_PathfindTypes);
+                if (m_OnlineShoppings.HasComponent(entity))
+                {
+                    m_CommandBuffer.RemoveComponent<OnlineShopping>(index, entity);
+                }
+            }
+
+            private void FindShopForCitizen(ref Unity.Mathematics.Random random, ArchetypeChunk chunk, int index, Entity buyer, Resource resource, int amount, SetupTargetFlags flags, Citizen citizenData, Household householdData, int householdCitizenCount, bool virtualGood, bool onlineShopping)
             {
                 IncrementOutcome(BuyerOutcome.CitizenSearchStarted);
                 if (virtualGood)
@@ -847,9 +866,15 @@ namespace VirtualGoodsFix.Systems
                     m_RandomCost = 30f,
                     m_ActivityMask = creatureData.m_SupportedActivities
                 };
-                if (virtualGood)
+                if (virtualGood | onlineShopping)
                 {
                     parameters.m_PathfindFlags |= PathfindFlags.SkipPathfind;
+                }
+                if (onlineShopping)
+                {
+                    float num = EconomyUtils.GetServicePriceMultiplier(0f, 1) - EconomyUtils.GetServicePriceMultiplier(1f, 1);
+                    float num2 = EconomyUtils.GetMarketPrice(resource, m_ResourcePrefabs, ref m_ResourceDatas) * (float)amount;
+                    destination.m_RandomCost = m_EconomyParameterData.m_OnlineShoppingAvailabilitySpread * num * num2 * parameters.m_Weights.money;
                 }
                 Entity entity2 = Entity.Null;
                 if (m_HouseholdMembers.TryGetComponent(buyer, out var componentData) && m_Properties.TryGetComponent(componentData.m_Household, out var componentData2))
@@ -868,6 +893,13 @@ namespace VirtualGoodsFix.Systems
                         parameters.m_Authorization2 = worker.m_Workplace;
                     }
                 }
+                float value = 20f;
+                if (m_CurrentDistrictData.TryGetComponent(entity2, out var componentData3))
+                {
+                    CurrentOverlayDistrict currentOverlayDistrict = (m_CurrentOverlayDistrictData.HasComponent(entity2) ? m_CurrentOverlayDistrictData[entity2] : default(CurrentOverlayDistrict));
+                    AreaUtils.ApplyModifier(ref value, componentData3, currentOverlayDistrict, m_DistrictModifiers, DistrictModifierType.BikeProbability);
+                }
+                bool flag = random.NextFloat(100f) < value;
                 if (m_CarKeepers.IsComponentEnabled(buyer))
                 {
                     Entity car = m_CarKeepers[buyer].m_Car;
@@ -887,42 +919,33 @@ namespace VirtualGoodsFix.Systems
                         }
                     }
                 }
-                else if (m_BicycleOwners.IsComponentEnabled(buyer))
+                else if (m_BicycleOwners.IsComponentEnabled(buyer) & flag)
                 {
-                    float value = 20f;
-                    if (m_CurrentDistrictData.TryGetComponent(entity2, out var componentData3) && m_DistrictModifiers.TryGetBuffer(componentData3.m_District, out var bufferData))
+                    Entity bicycle = m_BicycleOwners[buyer].m_Bicycle;
+                    if (!m_PrefabRefData.TryGetComponent(bicycle, out var componentData5) && m_CurrentBuildings.TryGetComponent(buyer, out var componentData6) && componentData6.m_CurrentBuilding == entity2)
                     {
-                        AreaUtils.ApplyModifier(ref value, bufferData, DistrictModifierType.BikeProbability);
+                        Unity.Mathematics.Random random2 = citizenData.GetPseudoRandom(CitizenPseudoRandom.BicycleModel);
+                        componentData5.m_Prefab = m_PersonalCarSelectData.SelectVehiclePrefab(ref random2, 1, 0, avoidTrailers: true, noSlowVehicles: false, bicycle: true, out var _);
                     }
-
-                    if (random.NextFloat(100f) < value)
+                    if (m_PrefabCarData.TryGetComponent(componentData5.m_Prefab, out var componentData7) && m_ObjectGeometryData.TryGetComponent(componentData5.m_Prefab, out var componentData8))
                     {
-                        Entity bicycle = m_BicycleOwners[buyer].m_Bicycle;
-                        if (!m_PrefabRefData.TryGetComponent(bicycle, out var componentData5) && m_CurrentBuildings.TryGetComponent(buyer, out var componentData6) && componentData6.m_CurrentBuilding == entity2)
+                        parameters.m_MaxSpeed.x = componentData7.m_MaxSpeed;
+                        parameters.m_ParkingSize = VehicleUtils.GetParkingSize(componentData8, out var _);
+                        parameters.m_Methods |= PathMethod.Bicycle | PathMethod.BicycleParking;
+                        parameters.m_IgnoredRules = VehicleUtils.GetIgnoredPathfindRulesBicycleDefaults();
+                        if (m_ParkedCarData.TryGetComponent(bicycle, out var componentData9))
                         {
-                            Unity.Mathematics.Random random2 = citizenData.GetPseudoRandom(CitizenPseudoRandom.BicycleModel);
-                            componentData5.m_Prefab = m_PersonalCarSelectData.SelectVehiclePrefab(ref random2, 1, 0, avoidTrailers: true, noSlowVehicles: false, bicycle: true, out var _);
+                            parameters.m_ParkingTarget = componentData9.m_Lane;
+                            parameters.m_ParkingDelta = componentData9.m_CurvePosition;
+                            if (m_PersonalCarData.TryGetComponent(bicycle, out var componentData10) && (componentData10.m_State & PersonalCarFlags.HomeTarget) == 0)
+                            {
+                                parameters.m_PathfindFlags |= PathfindFlags.ParkingReset;
+                            }
                         }
-                        if (m_PrefabCarData.TryGetComponent(componentData5.m_Prefab, out var componentData7) && m_ObjectGeometryData.TryGetComponent(componentData5.m_Prefab, out var componentData8))
+                        else
                         {
-                            parameters.m_MaxSpeed.x = componentData7.m_MaxSpeed;
-                            parameters.m_ParkingSize = VehicleUtils.GetParkingSize(componentData8, out var _);
-                            parameters.m_Methods |= PathMethod.Bicycle | PathMethod.BicycleParking;
-                            parameters.m_IgnoredRules = VehicleUtils.GetIgnoredPathfindRulesBicycleDefaults();
-                            if (m_ParkedCarData.TryGetComponent(bicycle, out var componentData9))
-                            {
-                                parameters.m_ParkingTarget = componentData9.m_Lane;
-                                parameters.m_ParkingDelta = componentData9.m_CurvePosition;
-                                if (m_PersonalCarData.TryGetComponent(bicycle, out var componentData10) && (componentData10.m_State & PersonalCarFlags.HomeTarget) == 0)
-                                {
-                                    parameters.m_PathfindFlags |= PathfindFlags.ParkingReset;
-                                }
-                            }
-                            else
-                            {
-                                origin.m_Methods |= PathMethod.Bicycle;
-                                origin.m_RoadTypes |= RoadTypes.Bicycle;
-                            }
+                            origin.m_Methods |= PathMethod.Bicycle;
+                            origin.m_RoadTypes |= RoadTypes.Bicycle;
                         }
                     }
                 }
@@ -1125,6 +1148,7 @@ namespace VirtualGoodsFix.Systems
                 m_ParkedCarData = SystemAPI.GetComponentLookup<ParkedCar>(true),
                 m_PersonalCarData = SystemAPI.GetComponentLookup<Game.Vehicles.PersonalCar>(true),
                 m_Targets = SystemAPI.GetComponentLookup<Target>(true),
+                m_OnlineShoppings = SystemAPI.GetComponentLookup<OnlineShopping>(true),
                 m_CurrentBuildings = SystemAPI.GetComponentLookup<CurrentBuilding>(true),
                 m_OutsideConnections = SystemAPI.GetComponentLookup<Game.Objects.OutsideConnection>(true),
                 m_HouseholdMembers = SystemAPI.GetComponentLookup<HouseholdMember>(true),
@@ -1151,6 +1175,7 @@ namespace VirtualGoodsFix.Systems
                 m_OutsideConnectionDatas = SystemAPI.GetComponentLookup<OutsideConnectionData>(true),
                 m_Populations = SystemAPI.GetComponentLookup<Population>(true),
                 m_CurrentDistrictData = SystemAPI.GetComponentLookup<CurrentDistrict>(true),
+                m_CurrentOverlayDistrictData = SystemAPI.GetComponentLookup<CurrentOverlayDistrict>(true),
                 m_DistrictModifiers = SystemAPI.GetBufferLookup<DistrictModifier>(true),
 
                 m_TimeOfDay = m_TimeSystem.normalizedTime,
@@ -1209,5 +1234,4 @@ namespace VirtualGoodsFix.Systems
             m_EndFrameBarrier.AddJobHandleForProducer(base.Dependency);
         }
     }
-
 }
