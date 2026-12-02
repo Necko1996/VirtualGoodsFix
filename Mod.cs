@@ -31,8 +31,10 @@ namespace VirtualGoodsFix
             log.Info(Name + ' ' + Version + ' ' + InformationalVersion);
 
             World.DefaultGameObjectInjectionWorld.GetOrCreateSystemManaged<ResourceBuyerSystem>().Enabled = false;
+            World.DefaultGameObjectInjectionWorld.GetOrCreateSystemManaged<UtilityFeeSystem>().Enabled = false;
 
             updateSystem.UpdateAt<VGFResourceBuyerSystem>(SystemUpdatePhase.GameSimulation);
+            updateSystem.UpdateAt<VGFUtilityFeeSystem>(SystemUpdatePhase.GameSimulation);
         }
 
         public void OnDispose()
