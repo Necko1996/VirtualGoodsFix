@@ -10,8 +10,8 @@
 		<Name>Virtual Goods Fix</Name>
 		<Authors>Necko1996</Authors>
 
-		<GameVersion>1.6.*</GameVersion>
-		<Version>1.1.0</Version>
+		<GameVersion>1.7.*</GameVersion>
+		<Version>1.1.1</Version>
 		<AssemblyVersion>$(Version).0</AssemblyVersion>
 		<FileVersion>$(Version).0</FileVersion>
 
