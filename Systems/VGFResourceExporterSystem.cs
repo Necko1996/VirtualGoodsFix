@@ -7,6 +7,7 @@ using Game.Common;
 using Game.Companies;
 using Game.Economy;
 using Game.Net;
+using Game.Objects;
 using Game.Pathfind;
 using Game.Prefabs;
 using Game.Simulation;
@@ -40,132 +41,6 @@ namespace VirtualGoodsFix.Systems
             public float m_Distance;
 
             public bool m_IsPhysical;
-        }
-
-        private struct PartnerIncoming
-        {
-            public long m_Request;
-
-            public long m_Truck;
-        }
-
-        private static long GetCommittedStock(
-            Entity destination,
-            Resource resource,
-            ref BufferLookup<Game.Economy.Resources> resources,
-            ref BufferLookup<StorageTransferRequest> storageTransferRequests,
-            ref BufferLookup<GuestVehicle> guestVehicles,
-            ref BufferLookup<LayoutElement> layoutElements,
-            ref ComponentLookup<Game.Vehicles.DeliveryTruck> deliveryTrucks,
-            ref ComponentLookup<Owner> owners,
-            ref ComponentLookup<Game.Companies.StorageCompany> storageCompanies)
-        {
-            long committed = 0L;
-
-            if (resources.TryGetBuffer(destination, out DynamicBuffer<Game.Economy.Resources> destResources))
-            {
-                committed += math.max(0, EconomyUtils.GetResources(resource, destResources));
-            }
-
-            NativeHashMap<Entity, PartnerIncoming> partnerTotals = default;
-
-            if (storageTransferRequests.TryGetBuffer(destination, out DynamicBuffer<StorageTransferRequest> transferRequests))
-            {
-                for (int i = 0; i < transferRequests.Length; i++)
-                {
-                    StorageTransferRequest req = transferRequests[i];
-                    if (req.m_Resource == resource && (req.m_Flags & StorageTransferFlags.Incoming) != 0)
-                    {
-                        long amount = math.max(0, req.m_Amount);
-                        if (amount <= 0L)
-                        {
-                            continue;
-                        }
-
-                        if (!partnerTotals.IsCreated)
-                        {
-                            partnerTotals = new NativeHashMap<Entity, PartnerIncoming>(8, Allocator.Temp);
-                        }
-
-                        if (partnerTotals.TryGetValue(req.m_Target, out PartnerIncoming totals))
-                        {
-                            totals.m_Request += amount;
-                            partnerTotals[req.m_Target] = totals;
-                        }
-                        else
-                        {
-                            partnerTotals.Add(req.m_Target, new PartnerIncoming { m_Request = amount });
-                        }
-                    }
-                }
-            }
-
-            long nonStorageTrucks = 0L;
-            if (guestVehicles.TryGetBuffer(destination, out DynamicBuffer<GuestVehicle> destGuestVehicles))
-            {
-                for (int i = 0; i < destGuestVehicles.Length; i++)
-                {
-                    Entity vehicle = destGuestVehicles[i].m_Vehicle;
-                    long truckAmount = 0L;
-
-                    if (layoutElements.TryGetBuffer(vehicle, out DynamicBuffer<LayoutElement> layout) && layout.Length > 0)
-                    {
-                        for (int j = 0; j < layout.Length; j++)
-                        {
-                            if (deliveryTrucks.TryGetComponent(layout[j].m_Vehicle, out Game.Vehicles.DeliveryTruck trailerTruck) &&
-                                trailerTruck.m_Resource == resource &&
-                                (trailerTruck.m_State & DeliveryTruckFlags.Buying) == 0)
-                            {
-                                truckAmount += math.max(0, trailerTruck.m_Amount);
-                            }
-                        }
-                    }
-                    else if (deliveryTrucks.TryGetComponent(vehicle, out Game.Vehicles.DeliveryTruck truck) &&
-                             truck.m_Resource == resource &&
-                             (truck.m_State & DeliveryTruckFlags.Buying) == 0)
-                    {
-                        truckAmount += math.max(0, truck.m_Amount);
-                    }
-
-                    if (truckAmount > 0L)
-                    {
-                        if (owners.TryGetComponent(vehicle, out Owner owner) &&
-                            storageCompanies.HasComponent(owner.m_Owner))
-                        {
-                            if (!partnerTotals.IsCreated)
-                            {
-                                partnerTotals = new NativeHashMap<Entity, PartnerIncoming>(8, Allocator.Temp);
-                            }
-
-                            if (partnerTotals.TryGetValue(owner.m_Owner, out PartnerIncoming totals))
-                            {
-                                totals.m_Truck += truckAmount;
-                                partnerTotals[owner.m_Owner] = totals;
-                            }
-                            else
-                            {
-                                partnerTotals.Add(owner.m_Owner, new PartnerIncoming { m_Truck = truckAmount });
-                            }
-                        }
-                        else
-                        {
-                            nonStorageTrucks += truckAmount;
-                        }
-                    }
-                }
-            }
-
-            long storageIncoming = 0L;
-            if (partnerTotals.IsCreated)
-            {
-                foreach (var entry in partnerTotals)
-                {
-                    storageIncoming += math.max(entry.Value.m_Request, entry.Value.m_Truck);
-                }
-                partnerTotals.Dispose();
-            }
-
-            return committed + storageIncoming + nonStorageTrucks;
         }
 
         [BurstCompile]
@@ -246,12 +121,6 @@ namespace VirtualGoodsFix.Systems
             [ReadOnly]
             public RandomSeed m_RandomSeed;
 
-            [ReadOnly]
-            public ComponentLookup<Owner> m_Owners;
-
-            [ReadOnly]
-            public BufferLookup<InstalledUpgrade> m_InstalledUpgrades;
-
             private int GetPerResourceLimit(Entity destination, Resource resource)
             {
                 if (!m_PrefabRefs.TryGetComponent(destination, out PrefabRef companyPrefab) ||
@@ -288,14 +157,60 @@ namespace VirtualGoodsFix.Systems
                 else if (m_CargoTransportStations.HasComponent(destination) &&
                          m_StorageLimitDatas.TryGetComponent(companyPrefab.m_Prefab, out StorageLimitData stationLimit))
                 {
-                    if (m_InstalledUpgrades.TryGetBuffer(destination, out DynamicBuffer<InstalledUpgrade> upgrades))
-                    {
-                        UpgradeUtils.CombineStats(ref stationLimit, upgrades, ref m_PrefabRefs, ref m_StorageLimitDatas);
-                    }
                     totalLimit = stationLimit.m_Limit;
                 }
 
                 return totalLimit / resourceCount;
+            }
+
+            private long GetCommittedStock(Entity destination, Resource resource)
+            {
+                long committed = 0L;
+
+                if (m_Resources.TryGetBuffer(destination, out DynamicBuffer<Game.Economy.Resources> destResources))
+                {
+                    committed += math.max(0, EconomyUtils.GetResources(resource, destResources));
+                }
+
+                if (m_StorageTransferRequests.TryGetBuffer(destination, out DynamicBuffer<StorageTransferRequest> transferRequests))
+                {
+                    for (int i = 0; i < transferRequests.Length; i++)
+                    {
+                        StorageTransferRequest req = transferRequests[i];
+                        if (req.m_Resource == resource && (req.m_Flags & StorageTransferFlags.Incoming) != 0)
+                        {
+                            committed += math.max(0, req.m_Amount);
+                        }
+                    }
+                }
+
+                if (m_GuestVehicles.TryGetBuffer(destination, out DynamicBuffer<GuestVehicle> guestVehicles))
+                {
+                    for (int i = 0; i < guestVehicles.Length; i++)
+                    {
+                        Entity vehicle = guestVehicles[i].m_Vehicle;
+                        if (m_LayoutElements.TryGetBuffer(vehicle, out DynamicBuffer<LayoutElement> layout) && layout.Length > 0)
+                        {
+                            for (int j = 0; j < layout.Length; j++)
+                            {
+                                if (m_DeliveryTrucks.TryGetComponent(layout[j].m_Vehicle, out Game.Vehicles.DeliveryTruck trailerTruck) &&
+                                    trailerTruck.m_Resource == resource &&
+                                    (trailerTruck.m_State & DeliveryTruckFlags.Buying) == 0)
+                                {
+                                    committed += math.max(0, trailerTruck.m_Amount);
+                                }
+                            }
+                        }
+                        else if (m_DeliveryTrucks.TryGetComponent(vehicle, out Game.Vehicles.DeliveryTruck truck) &&
+                                 truck.m_Resource == resource &&
+                                 (truck.m_State & DeliveryTruckFlags.Buying) == 0)
+                        {
+                            committed += math.max(0, truck.m_Amount);
+                        }
+                    }
+                }
+
+                return committed;
             }
 
             public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex, bool useEnabledMask, in v128 chunkEnabledMask)
@@ -323,10 +238,6 @@ namespace VirtualGoodsFix.Systems
                     if (alreadyExporting)
                     {
                         m_CommandBuffer.RemoveComponent<ResourceExporter>(unfilteredChunkIndex, entity);
-                        if (m_PathInformation.HasComponent(entity))
-                        {
-                            m_CommandBuffer.RemoveComponent(unfilteredChunkIndex, entity, in m_PathfindTypes);
-                        }
                         continue;
                     }
 
@@ -365,17 +276,7 @@ namespace VirtualGoodsFix.Systems
                             if (!isOutsideConnection)
                             {
                                 int perResourceLimit = GetPerResourceLimit(destination, resourceExporter.m_Resource);
-                                long committedStock = GetCommittedStock(
-                                    destination,
-                                    resourceExporter.m_Resource,
-                                    ref m_Resources,
-                                    ref m_StorageTransferRequests,
-                                    ref m_GuestVehicles,
-                                    ref m_LayoutElements,
-                                    ref m_DeliveryTrucks,
-                                    ref m_Owners,
-                                    ref m_StorageCompanies
-                                );
+                                long committedStock = GetCommittedStock(destination, resourceExporter.m_Resource);
                                 long remainingSpace = (long)perResourceLimit - committedStock;
                                 if (remainingSpace <= 0L)
                                 {
@@ -534,12 +435,6 @@ namespace VirtualGoodsFix.Systems
             public EntityCommandBuffer m_CommandBuffer;
 
             [ReadOnly]
-            public ComponentLookup<Owner> m_Owners;
-
-            [ReadOnly]
-            public BufferLookup<InstalledUpgrade> m_InstalledUpgrades;
-
-            [ReadOnly]
             public uint m_FrameIndex;
 
             public Unity.Mathematics.Random m_Random;
@@ -586,24 +481,54 @@ namespace VirtualGoodsFix.Systems
                 else if (m_CargoTransportStations.HasComponent(destination) &&
                          m_StorageLimitDatas.TryGetComponent(companyPrefab.m_Prefab, out StorageLimitData stationLimit))
                 {
-                    if (m_InstalledUpgrades.TryGetBuffer(destination, out DynamicBuffer<InstalledUpgrade> upgrades))
-                    {
-                        UpgradeUtils.CombineStats(ref stationLimit, upgrades, ref m_PrefabRefs, ref m_StorageLimitDatas);
-                    }
                     totalLimit = stationLimit.m_Limit;
                 }
 
                 long perResourceLimit = totalLimit / resourceCount;
-                long committed = GetCommittedStock(
-                    destination,
-                    resource,
-                    ref m_Resources,
-                    ref m_StorageTransferRequests,
-                    ref m_GuestVehicles,
-                    ref m_LayoutElements,
-                    ref m_DeliveryTrucks,
-                    ref m_Owners,
-                    ref m_Storages);
+                long committed = 0L;
+
+                if (m_Resources.TryGetBuffer(destination, out DynamicBuffer<Game.Economy.Resources> destResources))
+                {
+                    committed += math.max(0, EconomyUtils.GetResources(resource, destResources));
+                }
+
+                if (m_StorageTransferRequests.TryGetBuffer(destination, out DynamicBuffer<StorageTransferRequest> transferRequests))
+                {
+                    for (int i = 0; i < transferRequests.Length; i++)
+                    {
+                        StorageTransferRequest req = transferRequests[i];
+                        if (req.m_Resource == resource && (req.m_Flags & StorageTransferFlags.Incoming) != 0)
+                        {
+                            committed += math.max(0, req.m_Amount);
+                        }
+                    }
+                }
+
+                if (m_GuestVehicles.TryGetBuffer(destination, out DynamicBuffer<GuestVehicle> guestVehicles))
+                {
+                    for (int i = 0; i < guestVehicles.Length; i++)
+                    {
+                        Entity vehicle = guestVehicles[i].m_Vehicle;
+                        if (m_LayoutElements.TryGetBuffer(vehicle, out DynamicBuffer<LayoutElement> layout) && layout.Length > 0)
+                        {
+                            for (int j = 0; j < layout.Length; j++)
+                            {
+                                if (m_DeliveryTrucks.TryGetComponent(layout[j].m_Vehicle, out Game.Vehicles.DeliveryTruck trailerTruck) &&
+                                    trailerTruck.m_Resource == resource &&
+                                    (trailerTruck.m_State & DeliveryTruckFlags.Buying) == 0)
+                                {
+                                    committed += math.max(0, trailerTruck.m_Amount);
+                                }
+                            }
+                        }
+                        else if (m_DeliveryTrucks.TryGetComponent(vehicle, out Game.Vehicles.DeliveryTruck truck) &&
+                                 truck.m_Resource == resource &&
+                                 (truck.m_State & DeliveryTruckFlags.Buying) == 0)
+                        {
+                            committed += math.max(0, truck.m_Amount);
+                        }
+                    }
+                }
 
                 return math.max(0L, perResourceLimit - committed);
             }
@@ -826,9 +751,7 @@ namespace VirtualGoodsFix.Systems
                 m_ExportQueue = m_ExportQueue.AsParallelWriter(),
                 m_PathfindQueue = m_PathfindSetupSystem.GetQueue(this, 64).AsParallelWriter(),
                 m_CommandBuffer = m_EndFrameBarrier.CreateCommandBuffer().AsParallelWriter(),
-                m_RandomSeed = RandomSeed.Next(),
-                m_Owners = SystemAPI.GetComponentLookup<Owner>(true),
-                m_InstalledUpgrades = SystemAPI.GetBufferLookup<InstalledUpgrade>(true),
+                m_RandomSeed = RandomSeed.Next()
             };
             Dependency = JobChunkExtensions.ScheduleParallel(exportJob, m_ExporterQuery, Dependency);
             m_ResourceSystem.AddPrefabsReader(Dependency);
@@ -861,9 +784,7 @@ namespace VirtualGoodsFix.Systems
                 m_ExportQueue = m_ExportQueue,
                 m_CommandBuffer = m_EndFrameBarrier.CreateCommandBuffer(),
                 m_FrameIndex = m_SimulationSystem.frameIndex,
-                m_Random = RandomSeed.Next().GetRandom(UnityEngine.Random.Range(0, int.MaxValue)),
-                m_Owners = SystemAPI.GetComponentLookup<Owner>(true),
-                m_InstalledUpgrades = SystemAPI.GetBufferLookup<InstalledUpgrade>(true),
+                m_Random = RandomSeed.Next().GetRandom(UnityEngine.Random.Range(0, int.MaxValue))
             };
             Dependency = IJobExtensions.Schedule(handleExportsJob, Dependency);
             m_ResourceSystem.AddPrefabsReader(Dependency);
