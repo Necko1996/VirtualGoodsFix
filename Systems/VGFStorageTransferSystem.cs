@@ -139,10 +139,7 @@ namespace VirtualGoodsFix.Systems
                     Entity prefab = nativeArray3[i].m_Prefab;
                     if (!m_Limits.HasComponent(prefab) || !m_StorageCompanyDatas.HasComponent(prefab))
                     {
-                        if (hasPathInfo)
-                        {
-                            CleanupTransferComponents(unfilteredChunkIndex, entity);
-                        }
+                        CleanupTransferComponents(unfilteredChunkIndex, entity);
                         continue;
                     }
 
@@ -155,20 +152,14 @@ namespace VirtualGoodsFix.Systems
                     int num = EconomyUtils.CountResources(data.m_StoredResources);
                     if (num == 0)
                     {
-                        if (hasPathInfo)
-                        {
-                            CleanupTransferComponents(unfilteredChunkIndex, entity);
-                        }
+                        CleanupTransferComponents(unfilteredChunkIndex, entity);
                         continue;
                     }
 
                     int num2 = GetStorageLimit(entity, prefab, ref m_Limits, ref m_InstalledUpgrades, ref m_Prefabs, ref m_Properties, ref m_SpawnableDatas, ref m_BuildingDatas, ref m_OutsideConnections, ref m_CargoTransportStations) / num;
                     if (num2 <= 0)
                     {
-                        if (hasPathInfo)
-                        {
-                            CleanupTransferComponents(unfilteredChunkIndex, entity);
-                        }
+                        CleanupTransferComponents(unfilteredChunkIndex, entity);
                         continue;
                     }
 
@@ -212,8 +203,14 @@ namespace VirtualGoodsFix.Systems
                             }
 
                             int targetCapacity = GetStorageLimit(entity2, prefab, ref m_Limits, ref m_InstalledUpgrades, ref m_Prefabs, ref m_Properties, ref m_SpawnableDatas, ref m_BuildingDatas, ref m_OutsideConnections, ref m_CargoTransportStations) / num;
+                            int availableSourceAmount = resources2;
+                            if (storageTransfer.m_Amount > 0)
+                            {
+                                long projectedSourceStock = GetProjectedResourceStock(entity, storageTransfer.m_Resource, resources, ref m_DeliveryTrucks, ref m_GuestVehicles, ref m_LayoutElements, ref m_StorageTransferRequests);
+                                availableSourceAmount = (int)math.clamp(projectedSourceStock, 0L, (long)math.max(0, resources2));
+                            }
                             long projectedTargetStock = GetProjectedResourceStock(entity2, storageTransfer.m_Resource, m_Resources[entity2], ref m_DeliveryTrucks, ref m_GuestVehicles, ref m_LayoutElements, ref m_StorageTransferRequests);
-                            storageTransfer.m_Amount = ResolveTransferAmount(storageTransfer.m_Amount, resources2, num2, projectedTargetStock, targetCapacity, isOutsideConnection, isCargoStation);
+                            storageTransfer.m_Amount = ResolveTransferAmount(storageTransfer.m_Amount, availableSourceAmount, num2, projectedTargetStock, targetCapacity, isOutsideConnection, isCargoStation);
 
                             if (storageTransfer.m_Amount != 0)
                             {
@@ -286,8 +283,8 @@ namespace VirtualGoodsFix.Systems
                 SetupQueueTarget a = new SetupQueueTarget
                 {
                     m_Type = SetupTargetType.CurrentLocation,
-                    m_Methods = (PathMethod.Road | PathMethod.CargoLoading),
-                    m_RoadTypes = RoadTypes.Car
+                    m_Methods = forceOutsideConnection ? (PathMethod.CargoTransport | PathMethod.CargoLoading) : (PathMethod.Road | PathMethod.CargoLoading),
+                    m_RoadTypes = forceOutsideConnection ? RoadTypes.None : RoadTypes.Car,
                 };
                 SetupQueueTarget b = new SetupQueueTarget
                 {
@@ -543,11 +540,17 @@ namespace VirtualGoodsFix.Systems
                 }
 
                 int sourceAmount = EconomyUtils.GetResources(item.m_Resource, m_Resources[item.m_Source]);
+                int availableSourceAmount = sourceAmount;
+                if (item.m_Amount > 0)
+                {
+                    long projectedSourceStock = GetProjectedResourceStock(item.m_Source, item.m_Resource, m_Resources[item.m_Source], ref m_DeliveryTrucks, ref m_GuestVehicles, ref m_LayoutElements, ref m_Requests);
+                    availableSourceAmount = (int)math.clamp(projectedSourceStock, 0L, (long)math.max(0, sourceAmount));
+                }
                 long projectedTargetStock = GetProjectedResourceStock(item.m_Destination, item.m_Resource, m_Resources[item.m_Destination], ref m_DeliveryTrucks, ref m_GuestVehicles, ref m_LayoutElements, ref m_Requests);
                 bool isOutsideConnection = m_OutsideConnections.HasComponent(item.m_Destination);
                 bool isCargoStation = m_CargoTransportStations.HasComponent(item.m_Destination);
 
-                return ResolveTransferAmount(item.m_Amount, sourceAmount, sourceCapacity, projectedTargetStock, targetCapacity, isOutsideConnection, isCargoStation);
+                return ResolveTransferAmount(item.m_Amount, availableSourceAmount, sourceCapacity, projectedTargetStock, targetCapacity, isOutsideConnection, isCargoStation);
             }
 
             private float HandleCargoPath(PathInformation pathInformation, DynamicBuffer<PathElement> path, Resource resource, ref int signedAmount, float weight, bool requireCargoTransport)
@@ -727,7 +730,8 @@ namespace VirtualGoodsFix.Systems
                     bool existingIncoming = (existing.m_Flags & StorageTransferFlags.Incoming) != 0;
                     if (existingIncoming == incoming)
                     {
-                        existing.m_Amount += absAmount;
+                        long summed = (long)existing.m_Amount + absAmount;
+                        existing.m_Amount = (int)math.min(summed, (long)int.MaxValue);
                         return;
                     }
                     if (existing.m_Amount > absAmount)
@@ -875,7 +879,7 @@ namespace VirtualGoodsFix.Systems
 
         public static readonly float kStorageProfit = 0.01f;
 
-        public static readonly float kMaxTransportUnitCost = 0.01f;
+        public static readonly float kMaxTransportUnitCost = 0.03f;
 
         private EntityQuery m_TransferGroup;
 

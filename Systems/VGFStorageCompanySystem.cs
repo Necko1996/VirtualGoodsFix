@@ -297,6 +297,8 @@ namespace VirtualGoodsFix.Systems
                     long totalStored = 0L;
                     Resource worstExcessResource = Resource.NoResource;
                     long largestExcess = 0L;
+                    long bestProjectedStock = 0L;
+                    long bestInFlightOutgoing = 0L;
                     int triggerThreshold = (int)(perResourceCapacity * kStationExcessExportTriggerRatio);
                     int targetStock = (int)(perResourceCapacity * kStationTargetBalanceRatio);
 
@@ -316,32 +318,29 @@ namespace VirtualGoodsFix.Systems
                             continue;
                         }
 
-                        long projectedResourceStock = amount;
-                        long inFlightOutgoing = 0L;
-                        for (int q = 0; q < requests.Length; q++)
-                        {
-                            StorageTransferRequest req = requests[q];
-                            if (req.m_Resource == entry.m_Resource)
-                            {
-                                if ((req.m_Flags & StorageTransferFlags.Incoming) != 0)
-                                {
-                                    projectedResourceStock += req.m_Amount;
-                                }
-                                else
-                                {
-                                    projectedResourceStock -= req.m_Amount;
-                                    inFlightOutgoing += req.m_Amount;
-                                }
-                            }
-                        }
-
-                        if (projectedResourceStock <= triggerThreshold || inFlightOutgoing >= kMaxStationInFlightExportPerResource)
+                        TradeCost resTradeCost = EconomyUtils.GetTradeCost(entry.m_Resource, tradeCosts);
+                        if (m_SimulationFrame - resTradeCost.m_LastTransferRequestTime < kTransferCooldown && resTradeCost.m_LastTransferRequestTime != 0L)
                         {
                             continue;
                         }
 
-                        TradeCost resTradeCost = EconomyUtils.GetTradeCost(entry.m_Resource, tradeCosts);
-                        if (m_SimulationFrame - resTradeCost.m_LastTransferRequestTime < kTransferCooldown && resTradeCost.m_LastTransferRequestTime != 0L)
+                        int candidateIncomingAmount = 0;
+                        bool dummyHasRoute = false;
+                        CheckConnectedRoute(entity, entry.m_Resource, ref dummyHasRoute, ref candidateIncomingAmount, entity);
+
+                        long projectedResourceStock = ReconcileResourceRequests(entity, entity, entry.m_Resource, amount, requests, station: true, candidateIncomingAmount, ref m_StorageCompanies, ref m_OwnedVehicles, ref m_StorageTransferRequests, ref m_Trucks, ref m_Targets, ref m_LayoutElements, ref m_PropertyRenters, ref m_OutsideConnections, ref m_CargoTransportStations);
+
+                        long inFlightOutgoing = 0L;
+                        for (int q = 0; q < requests.Length; q++)
+                        {
+                            StorageTransferRequest req = requests[q];
+                            if (req.m_Resource == entry.m_Resource && (req.m_Flags & StorageTransferFlags.Incoming) == 0)
+                            {
+                                inFlightOutgoing += req.m_Amount;
+                            }
+                        }
+
+                        if (projectedResourceStock <= triggerThreshold || kMaxStationInFlightExportPerResource - inFlightOutgoing < kStationMinimalTransferAmount)
                         {
                             continue;
                         }
@@ -351,34 +350,18 @@ namespace VirtualGoodsFix.Systems
                         {
                             largestExcess = excess;
                             worstExcessResource = entry.m_Resource;
+                            bestProjectedStock = projectedResourceStock;
+                            bestInFlightOutgoing = inFlightOutgoing;
                         }
                     }
 
                     if (hasConnectedRoute && worstExcessResource != Resource.NoResource && largestExcess >= kStationMinimalTransferAmount)
                     {
-                        int worstIncomingAmount = 0;
-                        bool dummyHasRoute = false;
-                        CheckConnectedRoute(entity, worstExcessResource, ref dummyHasRoute, ref worstIncomingAmount, entity);
+                        long remainingExportHeadroom = kMaxStationInFlightExportPerResource - bestInFlightOutgoing;
 
-                        int worstStock = EconomyUtils.GetResources(worstExcessResource, resourceBuffer);
-                        int reconciledProjectedStock = ReconcileResourceRequests(entity, entity, worstExcessResource, worstStock, requests, station: true, worstIncomingAmount, ref m_StorageCompanies, ref m_OwnedVehicles, ref m_StorageTransferRequests, ref m_Trucks, ref m_Targets, ref m_LayoutElements, ref m_PropertyRenters, ref m_OutsideConnections, ref m_CargoTransportStations);
-
-                        long reconciledInFlightOutgoing = 0L;
-                        for (int q = 0; q < requests.Length; q++)
+                        if (bestProjectedStock > triggerThreshold && largestExcess >= kStationMinimalTransferAmount && remainingExportHeadroom >= kStationMinimalTransferAmount)
                         {
-                            StorageTransferRequest req = requests[q];
-                            if (req.m_Resource == worstExcessResource && (req.m_Flags & StorageTransferFlags.Incoming) == 0)
-                            {
-                                reconciledInFlightOutgoing += req.m_Amount;
-                            }
-                        }
-
-                        long reconciledExcess = (long)reconciledProjectedStock - targetStock;
-                        long remainingExportHeadroom = kMaxStationInFlightExportPerResource - reconciledInFlightOutgoing;
-
-                        if (reconciledProjectedStock > triggerThreshold && reconciledExcess >= kStationMinimalTransferAmount && remainingExportHeadroom >= kStationMinimalTransferAmount)
-                        {
-                            int exportAmount = (int)math.min(math.min(reconciledExcess, remainingExportHeadroom), (long)int.MaxValue);
+                            int exportAmount = (int)math.min(math.min(largestExcess, remainingExportHeadroom), (long)int.MaxValue);
                             m_CommandBuffer.AddComponent(unfilteredChunkIndex, entity, new StorageTransfer
                             {
                                 m_Resource = worstExcessResource,
@@ -584,17 +567,21 @@ namespace VirtualGoodsFix.Systems
                     StorageLimitData limitData = m_Limits[prefab];
                     StorageCompanyData storageCompanyData = m_StorageCompanyDatas[prefab];
                     DynamicBuffer<TradeCost> tradeCosts = bufferAccessor2[i];
+                    if (!m_StorageTransferRequests.HasBuffer(entity))
+                    {
+                        continue;
+                    }
                     bool hasConnectedRoute = false;
                     CheckConnectedRoute(entity, resource, ref hasConnectedRoute, ref incomingAmount);
-                    if (hasConnectedRoute)
+                    bool flag = false;
+                    bool flag2 = false;
+                    if (hasConnectedRoute && m_ConnectedRouteBuffers.HasBuffer(entity))
                     {
-                        bool flag = CheckIfOCIsBeforeOrAfterStation(checkBefore: true, m_ConnectedRouteBuffers[entity], ref m_RouteWaypoints, ref m_Connecteds, ref m_OutsideConnections);
-                        bool flag2 = CheckIfOCIsBeforeOrAfterStation(checkBefore: false, m_ConnectedRouteBuffers[entity], ref m_RouteWaypoints, ref m_Connecteds, ref m_OutsideConnections);
-                        if (!flag || !flag2)
-                        {
-                            OCProcessStorage(unfilteredChunkIndex, flag, flag2, entity, entity, resource, storageCompanyData, resourceBuffer, m_StorageTransferRequests[entity], limitData, m_SimulationFrame, tradeCosts, m_CommandBuffer, incomingAmount, ref random, ref m_StorageCompanies, ref m_StorageTransferRequests);
-                        }
+                        flag = CheckIfOCIsBeforeOrAfterStation(checkBefore: true, m_ConnectedRouteBuffers[entity], ref m_RouteWaypoints, ref m_Connecteds, ref m_OutsideConnections);
+                        flag2 = CheckIfOCIsBeforeOrAfterStation(checkBefore: false, m_ConnectedRouteBuffers[entity], ref m_RouteWaypoints, ref m_Connecteds, ref m_OutsideConnections);
                     }
+                    bool canCreateTransfer = hasConnectedRoute && (!flag || !flag2);
+                    OCProcessStorage(unfilteredChunkIndex, canCreateTransfer && flag, canCreateTransfer && flag2, entity, entity, resource, storageCompanyData, resourceBuffer, m_StorageTransferRequests[entity], limitData, m_SimulationFrame, tradeCosts, m_CommandBuffer, incomingAmount, ref random, ref m_StorageCompanies, ref m_StorageTransferRequests);
                 }
             }
 
@@ -661,8 +648,7 @@ namespace VirtualGoodsFix.Systems
                                 StorageTransferRequest storageTransferRequest2 = dynamicBuffer2[k];
                                 if ((storageTransferRequest2.m_Target == company || storageTransferRequest2.m_Target == building) && storageTransferRequest2.m_Resource == resource && (storageTransferRequest2.m_Flags & StorageTransferFlags.Incoming) != 0)
                                 {
-                                    num7 = storageTransferRequest2.m_Amount;
-                                    break;
+                                    num7 += storageTransferRequest2.m_Amount;
                                 }
                             }
                             if (num7 == 0)
@@ -1063,7 +1049,7 @@ namespace VirtualGoodsFix.Systems
                 }
             }
 
-            int projectedStock = currentStock;
+            long projectedStock = currentStock;
             for (int i = 0; i < requests.Length; i++)
             {
                 StorageTransferRequest value = requests[i];
@@ -1108,6 +1094,10 @@ namespace VirtualGoodsFix.Systems
                                 continue;
                             }
                             Game.Vehicles.DeliveryTruck deliveryTruck = trucks[vehicle];
+                            if ((deliveryTruck.m_State & (DeliveryTruckFlags.Buying | DeliveryTruckFlags.Returning)) != 0)
+                            {
+                                continue;
+                            }
                             Entity target = targets[vehicle].m_Target;
                             if (!(target == company) && !(target == building))
                             {
@@ -1124,10 +1114,12 @@ namespace VirtualGoodsFix.Systems
                                 for (int l = 0; l < dynamicBuffer3.Length; l++)
                                 {
                                     Entity vehicle2 = dynamicBuffer3[l].m_Vehicle;
-                                    if (trucks.HasComponent(vehicle2))
+                                    if (vehicle2 != vehicle && trucks.HasComponent(vehicle2))
                                     {
                                         deliveryTruck = trucks[vehicle2];
-                                        if (deliveryTruck.m_Resource == resource)
+                                        if (deliveryTruck.m_Resource == resource &&
+                                            (deliveryTruck.m_State & (DeliveryTruckFlags.Buying | DeliveryTruckFlags.Returning)) == 0
+                                        )
                                         {
                                             truckAmount += deliveryTruck.m_Amount;
                                         }
@@ -1164,8 +1156,7 @@ namespace VirtualGoodsFix.Systems
                         StorageTransferRequest storageTransferRequest2 = dynamicBuffer4[m];
                         if ((storageTransferRequest2.m_Target == company || storageTransferRequest2.m_Target == building) && storageTransferRequest2.m_Resource == resource && (storageTransferRequest2.m_Flags & StorageTransferFlags.Incoming) != 0)
                         {
-                            partnerIncoming = storageTransferRequest2.m_Amount;
-                            break;
+                            partnerIncoming += storageTransferRequest2.m_Amount;
                         }
                     }
                     if (partnerIncoming == 0)
@@ -1182,7 +1173,46 @@ namespace VirtualGoodsFix.Systems
                 }
                 projectedStock += (isIncoming ? value.m_Amount : (-value.m_Amount));
             }
-            return projectedStock;
+            if (station)
+            {
+                long totalIncoming = 0L;
+                for (int i = 0; i < requests.Length; i++)
+                {
+                    StorageTransferRequest req = requests[i];
+                    if (req.m_Resource == resource && (req.m_Flags & StorageTransferFlags.Incoming) != 0)
+                    {
+                        totalIncoming += req.m_Amount;
+                    }
+                }
+
+                long remainingSupply = (long)math.max(0, currentStock) + totalIncoming;
+                for (int i = 0; i < requests.Length; i++)
+                {
+                    StorageTransferRequest req = requests[i];
+                    if (req.m_Resource != resource || (req.m_Flags & StorageTransferFlags.Incoming) != 0)
+                    {
+                        continue;
+                    }
+
+                    if (remainingSupply <= 0L)
+                    {
+                        projectedStock += req.m_Amount;
+                        requests.RemoveAtSwapBack(i);
+                        i--;
+                        continue;
+                    }
+
+                    if (req.m_Amount > remainingSupply)
+                    {
+                        int clamped = (int)math.min(remainingSupply, (long)int.MaxValue);
+                        projectedStock += req.m_Amount - clamped;
+                        req.m_Amount = clamped;
+                        requests[i] = req;
+                    }
+                    remainingSupply -= req.m_Amount;
+                }
+            }
+            return (int)math.clamp(projectedStock, (long)int.MinValue, (long)int.MaxValue);
         }
 
         private static bool ProcessStorage(int chunkIndex, Entity company, Entity building, Resource resource, StorageCompanyData storageCompanyData, DynamicBuffer<Resources> resourceBuffer, DynamicBuffer<StorageTransferRequest> requests, StorageLimitData limitData, SpawnableBuildingData spawnableData, BuildingData buildingData, DeliveryTruckSelectData truckSelectData, uint simulationFrame, DynamicBuffer<TradeCost> tradeCosts, EntityCommandBuffer.ParallelWriter commandBuffer, bool station, bool hasConnectedRoute, bool allowImport, int incomingAmount, ref Random random, ref ComponentLookup<Game.Companies.StorageCompany> storageCompanies, ref BufferLookup<OwnedVehicle> ownedVehicles, ref BufferLookup<StorageTransferRequest> storageTransferRequests, ref ComponentLookup<Game.Vehicles.DeliveryTruck> trucks, ref ComponentLookup<Target> targets, ref BufferLookup<LayoutElement> layoutElements, ref ComponentLookup<PropertyRenter> propertyRenters, ref ComponentLookup<Game.Objects.OutsideConnection> outsideConnections, ref ComponentLookup<Game.Buildings.CargoTransportStation> cargoTransportStations)
