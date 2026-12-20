@@ -289,16 +289,12 @@ namespace VirtualGoodsFix.Systems
                         continue;
                     }
 
-                    int totalLimit = data.GetAdjustedLimitForWarehouse(
-                        new SpawnableBuildingData { m_Level = 1 },
-                        new BuildingData { m_LotSize = new int2(1, 1) });
+                    int totalLimit = data.m_Limit;
                     int perResourceCapacity = totalLimit / resourceCount;
 
                     long totalStored = 0L;
                     Resource worstExcessResource = Resource.NoResource;
                     long largestExcess = 0L;
-                    long bestProjectedStock = 0L;
-                    long bestInFlightOutgoing = 0L;
                     int triggerThreshold = (int)(perResourceCapacity * kStationExcessExportTriggerRatio);
                     int targetStock = (int)(perResourceCapacity * kStationTargetBalanceRatio);
 
@@ -330,17 +326,22 @@ namespace VirtualGoodsFix.Systems
 
                         long projectedResourceStock = ReconcileResourceRequests(entity, entity, entry.m_Resource, amount, requests, station: true, candidateIncomingAmount, ref m_StorageCompanies, ref m_OwnedVehicles, ref m_StorageTransferRequests, ref m_Trucks, ref m_Targets, ref m_LayoutElements, ref m_PropertyRenters, ref m_OutsideConnections, ref m_CargoTransportStations);
 
-                        long inFlightOutgoing = 0L;
-                        for (int q = 0; q < requests.Length; q++)
-                        {
-                            StorageTransferRequest req = requests[q];
-                            if (req.m_Resource == entry.m_Resource && (req.m_Flags & StorageTransferFlags.Incoming) == 0)
-                            {
-                                inFlightOutgoing += req.m_Amount;
-                            }
-                        }
+                        //long inFlightOutgoing = 0L;
+                        //for (int q = 0; q < requests.Length; q++)
+                        //{
+                        //    StorageTransferRequest req = requests[q];
+                        //    if (req.m_Resource == entry.m_Resource && (req.m_Flags & StorageTransferFlags.Incoming) == 0)
+                        //    {
+                        //        inFlightOutgoing += req.m_Amount;
+                        //    }
+                        //}
 
-                        if (projectedResourceStock <= triggerThreshold || kMaxStationInFlightExportPerResource - inFlightOutgoing < kStationMinimalTransferAmount)
+                        //if (projectedResourceStock <= triggerThreshold || kMaxStationInFlightExportPerResource - inFlightOutgoing < kStationMinimalTransferAmount)
+                        //{
+                        //    continue;
+                        //}
+
+                        if (projectedResourceStock <= triggerThreshold)
                         {
                             continue;
                         }
@@ -350,18 +351,19 @@ namespace VirtualGoodsFix.Systems
                         {
                             largestExcess = excess;
                             worstExcessResource = entry.m_Resource;
-                            bestProjectedStock = projectedResourceStock;
-                            bestInFlightOutgoing = inFlightOutgoing;
+                            //bestProjectedStock = projectedResourceStock;
+                            //bestInFlightOutgoing = inFlightOutgoing;
                         }
                     }
 
-                    if (hasConnectedRoute && worstExcessResource != Resource.NoResource && largestExcess >= kStationMinimalTransferAmount)
+                    if (hasConnectedRoute && worstExcessResource != Resource.NoResource && largestExcess > 0)
                     {
-                        long remainingExportHeadroom = kMaxStationInFlightExportPerResource - bestInFlightOutgoing;
+                        //long remainingExportHeadroom = kMaxStationInFlightExportPerResource - bestInFlightOutgoing;
 
-                        if (bestProjectedStock > triggerThreshold && largestExcess >= kStationMinimalTransferAmount && remainingExportHeadroom >= kStationMinimalTransferAmount)
-                        {
-                            int exportAmount = (int)math.min(math.min(largestExcess, remainingExportHeadroom), (long)int.MaxValue);
+                        //if (bestProjectedStock > triggerThreshold && largestExcess >= kStationMinimalTransferAmount && remainingExportHeadroom >= kStationMinimalTransferAmount)
+                        //{
+                            //int exportAmount = (int)math.min(math.min(largestExcess, remainingExportHeadroom), (long)int.MaxValue);
+                            int exportAmount = (int)math.min(largestExcess, (long)int.MaxValue);
                             m_CommandBuffer.AddComponent(unfilteredChunkIndex, entity, new StorageTransfer
                             {
                                 m_Resource = worstExcessResource,
@@ -372,7 +374,7 @@ namespace VirtualGoodsFix.Systems
                             worstTradeCost.m_LastTransferRequestTime = m_SimulationFrame;
                             EconomyUtils.SetTradeCost(worstExcessResource, worstTradeCost, tradeCosts, keepLastTime: false);
                             continue;
-                        }
+                        //}
                     }
 
                     bool allowImport = totalStored < totalLimit;
@@ -825,9 +827,9 @@ namespace VirtualGoodsFix.Systems
 
         private static readonly float kStationExcessExportTriggerRatio = 1.0f;
 
-        private static readonly float kStationTargetBalanceRatio = 0.80f;
+        private static readonly float kStationTargetBalanceRatio = 1.0f;
 
-        private static readonly long kMaxStationInFlightExportPerResource = 500000L;
+        //private static readonly long kMaxStationInFlightExportPerResource = 500000L;
 
         public static readonly int kStorageLowStockAmount = 25000;
 

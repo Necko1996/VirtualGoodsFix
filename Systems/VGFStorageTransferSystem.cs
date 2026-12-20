@@ -271,7 +271,12 @@ namespace VirtualGoodsFix.Systems
                     m_State = PathFlags.Pending
                 });
                 m_CommandBuffer.AddBuffer<PathElement>(chunkIndex, storage);
-                float transportCost = EconomyUtils.GetTransportCost(1f, math.abs(amount), m_ResourceDatas[m_ResourcePrefabs[resource]].m_Weight, StorageTransferFlags.Car);
+                float transportCost = EconomyUtils.GetTransportCost(
+                    1f, 
+                    math.min(math.abs(amount), 500000), 
+                    m_ResourceDatas[m_ResourcePrefabs[resource]].m_Weight, 
+                    forceOutsideConnection ? StorageTransferFlags.Transport : StorageTransferFlags.Car
+                );
                 PathfindParameters parameters = new PathfindParameters
                 {
                     m_MaxSpeed = 111.111115f,
@@ -283,8 +288,8 @@ namespace VirtualGoodsFix.Systems
                 SetupQueueTarget a = new SetupQueueTarget
                 {
                     m_Type = SetupTargetType.CurrentLocation,
-                    m_Methods = forceOutsideConnection ? (PathMethod.CargoTransport | PathMethod.CargoLoading) : (PathMethod.Road | PathMethod.CargoLoading),
-                    m_RoadTypes = forceOutsideConnection ? RoadTypes.None : RoadTypes.Car,
+                    m_Methods = (PathMethod.Road | PathMethod.CargoLoading),
+                    m_RoadTypes = RoadTypes.Car,
                 };
                 SetupQueueTarget b = new SetupQueueTarget
                 {
@@ -553,7 +558,15 @@ namespace VirtualGoodsFix.Systems
                 return ResolveTransferAmount(item.m_Amount, availableSourceAmount, sourceCapacity, projectedTargetStock, targetCapacity, isOutsideConnection, isCargoStation);
             }
 
-            private float HandleCargoPath(PathInformation pathInformation, DynamicBuffer<PathElement> path, Resource resource, ref int signedAmount, float weight, bool requireCargoTransport)
+            private float HandleCargoPath(
+                PathInformation pathInformation,
+                DynamicBuffer<PathElement> path,
+                Resource resource,
+                ref int signedAmount,
+                float weight,
+                bool requireCargoTransport,
+                bool allowIntermediateOverflow
+            )
             {
                 int absAmount = math.abs(signedAmount);
                 if (absAmount == 0)
@@ -571,7 +584,7 @@ namespace VirtualGoodsFix.Systems
                         Entity storageCompanyFromLane = GetStorageCompanyFromLane(target);
                         if (storageCompanyFromLane != Entity.Null && storageCompanyFromLane != previewEntity)
                         {
-                            if (storageCompanyFromLane != pathInformation.m_Destination)
+                            if (!allowIntermediateOverflow && storageCompanyFromLane != pathInformation.m_Destination)
                             {
                                 absAmount = ClampToAvailableStationSpace(storageCompanyFromLane, resource, absAmount);
                                 if (absAmount == 0)
@@ -589,7 +602,7 @@ namespace VirtualGoodsFix.Systems
                         GetStorageCompaniesFromSegment(target, out var startCompany, out var endCompany);
                         if (startCompany != Entity.Null && startCompany != previewEntity)
                         {
-                            if (startCompany != pathInformation.m_Destination)
+                            if (!allowIntermediateOverflow && startCompany != pathInformation.m_Destination)
                             {
                                 absAmount = ClampToAvailableStationSpace(startCompany, resource, absAmount);
                                 if (absAmount == 0)
@@ -602,7 +615,7 @@ namespace VirtualGoodsFix.Systems
                         }
                         if (endCompany != Entity.Null && endCompany != previewEntity)
                         {
-                            if (endCompany != pathInformation.m_Destination)
+                            if (!allowIntermediateOverflow && endCompany != pathInformation.m_Destination)
                             {
                                 absAmount = ClampToAvailableStationSpace(endCompany, resource, absAmount);
                                 if (absAmount == 0)
@@ -795,7 +808,10 @@ namespace VirtualGoodsFix.Systems
 
                     float weight = EconomyUtils.GetWeight(item.m_Resource, m_ResourcePrefabs, ref m_ResourceDatas);
                     bool requireCargoTransport = m_CargoTransportStations.HasComponent(item.m_Source) && m_OutsideConnections.HasComponent(item.m_Destination) && validatedAmount > 0;
-                    float num = HandleCargoPath(m_PathInfos[item.m_Source], m_Paths[item.m_Source], item.m_Resource, ref validatedAmount, weight, requireCargoTransport);
+                    bool isStationExcessToOC = m_CargoTransportStations.HasComponent(item.m_Source)
+                        && m_OutsideConnections.HasComponent(item.m_Destination)
+                        && validatedAmount > 0;
+                    float num = HandleCargoPath(m_PathInfos[item.m_Source], m_Paths[item.m_Source], item.m_Resource, ref validatedAmount, weight, requireCargoTransport, isStationExcessToOC);
                     if (validatedAmount == 0)
                     {
                         continue;
